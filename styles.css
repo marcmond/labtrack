@@ -299,3 +299,18 @@ table.calc .wrap{white-space:normal;min-width:90px}
 .syncbtn.s-error{color:var(--failed)}
 .syncbtn.s-auth::after,.syncbtn.s-error::after{content:'!';position:absolute;right:4px;top:4px;font-size:11px;font-weight:800;background:currentColor;color:#fff;border-radius:50%;width:14px;height:14px;line-height:14px;text-align:center}
 @keyframes syncpulse{50%{opacity:.35}}
+
+/* v1.11 rotate & adjust */
+.cr-stage canvas{position:absolute;pointer-events:none}
+.cr-fine{display:flex;align-items:center;gap:8px;flex:1;min-width:220px;color:#ddd;font-size:14px}
+.cr-fine input{flex:1}
+.cr-fine output,.adj-row output{min-width:52px;text-align:right;font-variant-numeric:tabular-nums;color:#fff;font-size:13px}
+.cr-bar .btn svg{width:18px;height:18px;vertical-align:-3px}
+.adj-panel{padding:8px 12px calc(12px + env(safe-area-inset-bottom));display:grid;gap:6px;background:#111}
+.adj-row{display:flex;align-items:center;gap:10px;color:#ddd;font-size:14px}
+.adj-row span{width:84px}
+.adj-row input{flex:1}
+.adj-sat{display:flex;align-items:center;gap:8px}.adj-sat .adj-row{flex:1}
+.adj-apply,.adj-all{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
+.adj-all{border-top:1px solid #333;padding-top:8px;color:#bbb;font-size:13px}
+.adjuster .btn:not(.primary){background:rgba(255,255,255,.12);color:#fff;border-color:transparent}

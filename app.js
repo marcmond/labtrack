@@ -2,7 +2,7 @@
 /* LabTrack – experiments, chip chambers, daily photos, consumables storage.
    All data is stored locally in IndexedDB on this device. */
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const MODELS = ['Lung-IPF', 'Lung-COPD', 'Heart-video', 'Heart-Electrophysiology', 'Knee', 'Synovium', 'Gut', 'Scar'];
 const COPD_MODEL = 'Lung-COPD';
 const CSE_REF = 0.07;            // CSE fraction = 0.07 / absorbance
@@ -43,6 +43,9 @@ const I = {
   close: svg('<path d="M18 6L6 18M6 6l12 12"/>'),
   search: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
   cells: svg('<circle cx="8" cy="9" r="4.5"/><circle cx="16.5" cy="15.5" r="4.5"/><circle cx="17" cy="5.5" r="2"/><circle cx="6" cy="18" r="1.5"/>'),
+  rotL: svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'),
+  rotR: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>'),
+  adjust: svg('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'),
   crop: svg('<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
   cloud: svg('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>'),
   grid: svg('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>'),
@@ -1031,7 +1034,7 @@ async function setChamberStatus(chip, n, status, todayDay, forceDialog) {
   if (status === 'failed') {
     const r = await dialog({
       title: `Mark ${chip.letter}${n} as failed`,
-      body: `<label>Reason<select name="reason">${FAIL_REASONS.map(x => `<option ${x === ch.failReason ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      body: `<label>Reason<select name="reason">${FAIL_REASONS.map(x => `<option ${x === (ch.failReason || 'Leak') ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
         <label>Failed on day<input type="number" name="day" inputmode="numeric" value="${ch.failDay ?? todayDay ?? ''}"></label>
         <label>Details (optional)<input name="note" value="${esc(ch.failNote)}"></label>`,
       actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Mark failed', value: 'ok', cls: 'danger' }],
@@ -1082,7 +1085,8 @@ function openViewer(list, start, onChanged) {
   const ov = document.createElement('div');
   ov.className = 'viewer';
   ov.innerHTML = `<div class="v-top"><div class="v-cap"></div>
-      <button class="icon" data-a="crop" title="Crop">${I.crop}</button>
+      <button class="icon" data-a="crop" title="Crop / rotate">${I.crop}</button>
+      <button class="icon" data-a="adj" title="Adjust (B/W, brightness, contrast, sharpness)">${I.adjust}</button>
       <button class="icon" data-a="day" title="Change day">${I.edit}</button>
       <button class="icon" data-a="del" title="Delete photo">${I.trash}</button>
       <button class="icon" data-a="close" title="Close">${I.close}</button></div>
@@ -1140,7 +1144,7 @@ function openViewer(list, start, onChanged) {
   const show = () => {
     const p = list[i];
     img.src = urls[i]; resetZoom();
-    $('.v-cap', ov).innerHTML = `<b>${esc(p.label)} · Day ${p.day}</b> · ${fmtDate(p.date)}${p.cropBlob ? ' · <span class="v-tag">cropped</span>' : ''}<small>${i + 1}/${list.length}</small>`;
+    $('.v-cap', ov).innerHTML = `<b>${esc(p.label)} · Day ${p.day}</b> · ${fmtDate(p.date)}${p.cropBlob ? ' · <span class="v-tag">edited</span>' : ''}<small>${i + 1}/${list.length}</small>`;
     $('.prev', ov).hidden = i === 0; $('.next', ov).hidden = i === list.length - 1;
   };
   const doClose = () => {
@@ -1171,26 +1175,40 @@ function openViewer(list, start, onChanged) {
     const x0 = Math.max(ix, -tx / s), y0 = Math.max(iy, -ty / s), x1 = Math.min(ix + iw, (W - tx) / s), y1 = Math.min(iy + ih, (H - ty) / s);
     return { x: (x0 - ix) / iw, y: (y0 - iy) / ih, w: (x1 - x0) / iw, h: (y1 - y0) / ih };
   };
+  const refresh = k => { URL.revokeObjectURL(urls[k]); urls[k] = URL.createObjectURL(photoBlob(list[k])); };
   const doCrop = async initView => {
     const p = list[i];
-    // the crop is always stored relative to the ORIGINAL photo
+    // the crop is stored relative to the ORIGINAL photo after rotation
     const base = p.crop || { x: 0, y: 0, w: 1, h: 1 };
     let init = p.crop || { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
     if (initView) { const v = visibleRect(); init = { x: base.x + v.x * base.w, y: base.y + v.y * base.h, w: v.w * base.w, h: v.h * base.h }; }
-    const res = await cropEditor(p.blob, init, !!p.crop);
+    const res = await cropEditor(p.blob, init, !!(p.crop || hasRot(p.rot)), p.rot);
     if (!res) return;
-    const rec = await get('photos', p.id);
-    if (!rec) return;
-    if (res === 'remove') { delete rec.crop; delete rec.cropBlob; delete rec.cropU; }
-    else { rec.crop = res.rect; rec.cropBlob = res.blob; rec.cropU = now(); }
-    rec.updatedAt = now();
-    await put('photos', rec);
-    Object.assign(p, { crop: rec.crop, cropBlob: rec.cropBlob }); if (res === 'remove') { delete p.crop; delete p.cropBlob; }
-    URL.revokeObjectURL(urls[i]); urls[i] = URL.createObjectURL(photoBlob(p));
-    changed = true; show(); toast(res === 'remove' ? 'Crop removed – original photo restored' : 'Photo cropped (the original is kept)', 2600);
+    const ch = res === 'remove' ? { crop: null, rot: null } : { crop: res.rect, rot: res.rot };
+    if (!await saveEdit(p, ch)) return;
+    refresh(i); changed = true; show();
+    toast(res === 'remove' ? 'Crop and rotation removed' : 'Photo saved (the original is kept)', 2600);
   };
   $('[data-a=crop]', ov).onclick = () => doCrop(false);
   $('[data-a=cropview]', ov).onclick = () => doCrop(true);
+  $('[data-a=adj]', ov).onclick = async () => {
+    const p = list[i];
+    const exp = p.expId ? await all('photos', 'expId', p.expId) : [p];
+    const sameDay = exp.filter(q => q.day === p.day);
+    const res = await adjustEditor(p, sameDay.length, exp.length);
+    if (!res) return;
+    let targets, mk;
+    if (res.scope === 'one') { targets = [p]; mk = () => ({ adj: res.adj }); }
+    else if (res.scope === 'day') { targets = sameDay; mk = () => ({ adj: res.adj }); }
+    else { targets = exp; mk = q => ({ adj: { ...ADJ0, ...(q.adj || {}), sat: res.bw ? 0 : 100 } }); }
+    const many = targets.length > 1;
+    if (many) toast(`Updating ${targets.length} photos…`, 60000);
+    let n = 0;
+    for (const q of targets) { const L = list.find(x => x.id === q.id) || q; if (await saveEdit(L, mk(L))) n++; }
+    list.forEach((q, k) => { if (targets.some(t => t.id === q.id)) refresh(k); });
+    changed = true; show();
+    toast(res.scope === 'all' ? `${n} photos ${res.bw ? 'set to black & white' : 'back to colour'}` : many ? `${n} photos of Day ${p.day} adjusted` : 'Photo adjusted (the original is kept)', 2600);
+  };
   $('[data-a=del]', ov).onclick = async () => {
     const p = list[i];
     if (!await confirmDlg('Delete photo?', `${esc(p.label)} · Day ${p.day} will be permanently deleted.`, 'Delete', 'danger')) return;
@@ -1216,29 +1234,112 @@ function openViewer(list, start, onChanged) {
   show();
 }
 
-/* crop editor: returns { rect, blob } | 'remove' | null */
-function cropEditor(blob, init, hasCrop) {
-  return new Promise(resolve => {
-    const src = URL.createObjectURL(blob);
+/* ---------- photo editing: rotation → crop → adjustments; the original blob is never changed ----------
+   p.rot = { q: quarter turns clockwise, fine: degrees },  p.crop = {x,y,w,h} relative to the rotated photo,
+   p.adj = { sat: 0–200 (100 = normal), bri: −100…100, con: −100…100, sharp: 0–100 }.
+   The result is stored in p.cropBlob (used everywhere instead of the original). */
+const ADJ0 = { sat: 100, bri: 0, con: 0, sharp: 0 };
+const hasRot = r => !!r && (((r.q || 0) % 4 + 4) % 4 !== 0 || Math.abs(r.fine || 0) > 0.05);
+const hasAdj = a => !!a && ((a.sat ?? 100) !== 100 || !!a.bri || !!a.con || !!a.sharp);
+const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+/* draw the source rotated; a fine angle is zoomed in just enough to leave no empty corners */
+function drawRotated(src, sw0, sh0, rot, maxSide = 0) {
+  const q = ((rot?.q || 0) % 4 + 4) % 4, f = (rot?.fine || 0) * Math.PI / 180;
+  let W = q % 2 ? sh0 : sw0, H = q % 2 ? sw0 : sh0;
+  const sc = maxSide && Math.max(W, H) > maxSide ? maxSide / Math.max(W, H) : 1;
+  W *= sc; H *= sc;
+  const c = mkCanvas(W, H), ctx = c.getContext('2d'), a = Math.abs(f);
+  const k = Math.max((W * Math.cos(a) + H * Math.sin(a)) / W, (W * Math.sin(a) + H * Math.cos(a)) / H);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(c.width / 2, c.height / 2); ctx.rotate(q * Math.PI / 2 + f); ctx.scale(k * sc, k * sc);
+  ctx.drawImage(src, -sw0 / 2, -sh0 / 2, sw0, sh0);
+  return c;
+}
+/* sharpen + saturation + brightness + contrast, in place on a canvas */
+function applyAdj(c, adj) {
+  if (!hasAdj(adj)) return c;
+  const a = { ...ADJ0, ...adj }, ctx = c.getContext('2d'), W = c.width, H = c.height;
+  const im = ctx.getImageData(0, 0, W, H), d = im.data;
+  if (a.sharp > 0) {
+    const src = new Uint8ClampedArray(d), amt = a.sharp / 100 * 1.2, row = W * 4;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const o = y * row + x * 4;
+      for (let ch = 0; ch < 3; ch++) { const v = src[o + ch]; d[o + ch] = v + amt * (4 * v - src[o + ch - 4] - src[o + ch + 4] - src[o + ch - row] - src[o + ch + row]); }
+    }
+  }
+  const S = a.sat / 100, B = 1 + a.bri / 100, C = 1 + a.con / 100;
+  for (let o = 0; o < d.length; o += 4) {
+    let r = d[o], g = d[o + 1], b = d[o + 2];
+    if (S !== 1) { const L = 0.2126 * r + 0.7152 * g + 0.0722 * b; r = L + (r - L) * S; g = L + (g - L) * S; b = L + (b - L) * S; }
+    if (B !== 1) { r *= B; g *= B; b *= B; }
+    if (C !== 1) { r = (r - 128) * C + 128; g = (g - 128) * C + 128; b = (b - 128) * C + 128; }
+    d[o] = r; d[o + 1] = g; d[o + 2] = b;
+  }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+/* rotated + cropped canvas (no adjustments); maxSide limits the size, for previews */
+async function editBase(blob, rot, crop, maxSide = 0) {
+  const bmp = await createImageBitmap(blob);
+  let c = drawRotated(bmp, bmp.width, bmp.height, rot, crop ? 0 : maxSide);
+  bmp.close && bmp.close();
+  if (crop && !(crop.w > 0.995 && crop.h > 0.995)) {
+    const sx = Math.round(crop.x * c.width), sy = Math.round(crop.y * c.height), sw = Math.max(1, Math.round(crop.w * c.width)), sh = Math.max(1, Math.round(crop.h * c.height));
+    const k = maxSide && Math.max(sw, sh) > maxSide ? maxSide / Math.max(sw, sh) : 1;
+    const o = mkCanvas(sw * k, sh * k); const ctx = o.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(c, sx, sy, sw, sh, 0, 0, o.width, o.height); c = o;
+  }
+  return c;
+}
+const canvasBlob = c => new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+/* store new rot/crop/adj on a photo (and on the in-memory object p) and rebuild its edited image */
+async function saveEdit(p, ch) {
+  const rec = await get('photos', p.id);
+  if (!rec) return false;
+  for (const k of ['rot', 'crop', 'adj']) if (k in ch) { if (ch[k]) rec[k] = ch[k]; else delete rec[k]; }
+  if (rec.rot && !hasRot(rec.rot)) delete rec.rot;
+  if (rec.adj && !hasAdj(rec.adj)) delete rec.adj;
+  if (rec.crop || rec.rot || rec.adj) rec.cropBlob = await canvasBlob(applyAdj(await editBase(rec.blob, rec.rot, rec.crop), rec.adj));
+  else delete rec.cropBlob;
+  rec.cropU = now(); rec.updatedAt = now();
+  await put('photos', rec);
+  for (const k of ['rot', 'crop', 'adj', 'cropBlob']) { if (rec[k]) p[k] = rec[k]; else delete p[k]; }
+  return true;
+}
+
+/* crop & rotate editor: returns { rect, rot } | 'remove' | null */
+function cropEditor(blob, init, hasEdit, rot0) {
+  return new Promise(async resolve => {
+    const bmp = await createImageBitmap(blob);
     const ov = document.createElement('div');
     ov.className = 'cropper';
-    ov.innerHTML = `<div class="cr-top"><button class="btn" data-a="cancel">Cancel</button><b class="cr-title">Crop photo</b>
+    ov.innerHTML = `<div class="cr-top"><button class="btn" data-a="cancel">Cancel</button><b class="cr-title">Crop & rotate</b>
         <button class="btn primary" data-a="save">Save</button></div>
-      <div class="cr-stage"><img alt="" draggable="false"><div class="cr-rect"><span data-h="nw"></span><span data-h="ne"></span><span data-h="sw"></span><span data-h="se"></span><i class="cr-grid"></i></div></div>
+      <div class="cr-stage"><canvas class="cr-img"></canvas><div class="cr-rect"><span data-h="nw"></span><span data-h="ne"></span><span data-h="sw"></span><span data-h="se"></span><i class="cr-grid"></i></div></div>
+      <div class="cr-bar"><button class="btn" data-a="rl" title="Rotate left 90°">${I.rotL} 90°</button><button class="btn" data-a="rr" title="Rotate right 90°">${I.rotR} 90°</button>
+        <label class="cr-fine">Straighten <input type="range" min="-45" max="45" step="0.5" name="fine"><output></output></label></div>
       <div class="cr-bar"><button class="btn" data-a="square">Square</button><button class="btn" data-a="full">Whole photo</button>
-        ${hasCrop ? '<button class="btn danger" data-a="remove">Remove crop</button>' : ''}<span class="cr-size muted"></span></div>`;
+        ${hasEdit ? '<button class="btn danger" data-a="remove">Reset</button>' : ''}<span class="cr-size muted"></span></div>`;
     document.body.appendChild(ov);
-    const stage = $('.cr-stage', ov), img = $('img', ov), rectEl = $('.cr-rect', ov);
-    let r = { ...init }, lay = null, nw = 1, nh = 1;
+    const stage = $('.cr-stage', ov), cv = $('.cr-img', ov), rectEl = $('.cr-rect', ov), fineEl = $('[name=fine]', ov);
+    let r = { ...init }, lay = null, rot = { q: ((rot0?.q || 0) % 4 + 4) % 4, fine: rot0?.fine || 0 }, nw = 1, nh = 1;
+    fineEl.value = rot.fine;
     const clampR = () => {
       const m = 0.03;
       r.w = Math.min(1, Math.max(m, r.w)); r.h = Math.min(1, Math.max(m, r.h));
       r.x = Math.min(1 - r.w, Math.max(0, r.x)); r.y = Math.min(1 - r.h, Math.max(0, r.y));
     };
+    const paint = () => {   // rotated preview (≤1400 px) on the stage canvas
+      const c = drawRotated(bmp, bmp.width, bmp.height, rot, 1400);
+      cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
+      const q = rot.q % 2; nw = q ? bmp.height : bmp.width; nh = q ? bmp.width : bmp.height;
+      $('output', ov).textContent = (rot.fine > 0 ? '+' : '') + (+rot.fine).toFixed(1) + '°';
+      layout();
+    };
     const layout = () => {
       const W = stage.clientWidth, H = stage.clientHeight, k = Math.min(W / nw, H / nh);
       lay = { iw: nw * k, ih: nh * k, ix: (W - nw * k) / 2, iy: (H - nh * k) / 2 };
-      Object.assign(img.style, { left: lay.ix + 'px', top: lay.iy + 'px', width: lay.iw + 'px', height: lay.ih + 'px' });
+      Object.assign(cv.style, { left: lay.ix + 'px', top: lay.iy + 'px', width: lay.iw + 'px', height: lay.ih + 'px' });
       draw();
     };
     const draw = () => {
@@ -1247,8 +1348,7 @@ function cropEditor(blob, init, hasCrop) {
       Object.assign(rectEl.style, { left: lay.ix + r.x * lay.iw + 'px', top: lay.iy + r.y * lay.ih + 'px', width: r.w * lay.iw + 'px', height: r.h * lay.ih + 'px' });
       $('.cr-size', ov).textContent = `${Math.round(r.w * nw)} × ${Math.round(r.h * nh)} px`;
     };
-    img.onload = () => { nw = img.naturalWidth; nh = img.naturalHeight; layout(); };
-    img.src = src;
+    paint();
     let drag = null;
     rectEl.addEventListener('pointerdown', ev => {
       ev.preventDefault(); rectEl.setPointerCapture(ev.pointerId);
@@ -1270,7 +1370,12 @@ function cropEditor(blob, init, hasCrop) {
     });
     const end = () => { drag = null; };
     rectEl.addEventListener('pointerup', end); rectEl.addEventListener('pointercancel', end);
-    const finish = v => { removeEventListener('resize', layout); ov.remove(); URL.revokeObjectURL(src); resolve(v); };
+    // quarter turns carry the crop rectangle along
+    $('[data-a=rr]', ov).onclick = () => { r = { x: 1 - r.y - r.h, y: r.x, w: r.h, h: r.w }; rot.q = (rot.q + 1) % 4; paint(); };
+    $('[data-a=rl]', ov).onclick = () => { r = { x: r.y, y: 1 - r.x - r.w, w: r.h, h: r.w }; rot.q = (rot.q + 3) % 4; paint(); };
+    let raf = 0;
+    fineEl.oninput = () => { rot.fine = +fineEl.value; cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
+    const finish = v => { removeEventListener('resize', layout); ov.remove(); bmp.close && bmp.close(); resolve(v); };
     $('[data-a=cancel]', ov).onclick = () => finish(null);
     $('[data-a=full]', ov).onclick = () => { r = { x: 0, y: 0, w: 1, h: 1 }; draw(); };
     $('[data-a=square]', ov).onclick = () => {
@@ -1278,16 +1383,57 @@ function cropEditor(blob, init, hasCrop) {
       r = { w: side / nw, h: side / nh, x: cx - side / nw / 2, y: cy - side / nh / 2 }; draw();
     };
     $('[data-a=remove]', ov) && ($('[data-a=remove]', ov).onclick = () => finish('remove'));
-    $('[data-a=save]', ov).onclick = async () => {
+    $('[data-a=save]', ov).onclick = () => {
       clampR();
-      if (r.w > 0.995 && r.h > 0.995) return finish(hasCrop ? 'remove' : null);
-      const c = document.createElement('canvas');
-      const sx = Math.round(r.x * nw), sy = Math.round(r.y * nh), sw = Math.max(1, Math.round(r.w * nw)), sh = Math.max(1, Math.round(r.h * nh));
-      c.width = sw; c.height = sh;
-      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-      c.toBlob(b => finish(b ? { rect: { ...r }, blob: b } : null), 'image/jpeg', 0.9);
+      const full = r.w > 0.995 && r.h > 0.995;
+      if (full && !hasRot(rot)) return finish(hasEdit ? 'remove' : null);
+      finish({ rect: full ? null : { ...r }, rot: hasRot(rot) ? { ...rot } : null });
     };
     addEventListener('resize', layout);
+  });
+}
+
+/* adjustments editor: returns { scope: 'one'|'day', adj } | { scope: 'all', bw } | null */
+function adjustEditor(p, nDay, nAll) {
+  return new Promise(async resolve => {
+    const ov = document.createElement('div');
+    ov.className = 'cropper adjuster';
+    const a = { ...ADJ0, ...(p.adj || {}) };
+    const sl = (k, label, min, max) => `<label class="adj-row"><span>${label}</span><input type="range" name="${k}" min="${min}" max="${max}" step="1" value="${a[k]}"><output></output></label>`;
+    ov.innerHTML = `<div class="cr-top"><button class="btn" data-a="cancel">Cancel</button><b class="cr-title">Adjust · Day ${p.day}</b><button class="btn" data-a="reset">Reset</button></div>
+      <div class="cr-stage"><canvas class="adj-img"></canvas></div>
+      <div class="adj-panel">
+        <div class="adj-sat">${sl('sat', 'Saturation', 0, 200)}<button class="btn" data-a="bw">B/W</button></div>
+        ${sl('bri', 'Brightness', -100, 100)}${sl('con', 'Contrast', -100, 100)}${sl('sharp', 'Sharpen', 0, 100)}
+        <div class="adj-apply"><button class="btn primary" data-a="one">Apply to this photo</button>
+          ${nDay > 1 ? `<button class="btn primary" data-a="day">Apply to all ${nDay} photos of Day ${p.day}</button>` : ''}</div>
+        ${nAll > 1 ? `<div class="adj-all"><span>All ${nAll} photos:</span><button class="btn" data-a="allbw">Black & white</button><button class="btn" data-a="allcol">Restore colour</button></div>` : ''}
+      </div>`;
+    document.body.appendChild(ov);
+    const stage = $('.cr-stage', ov), cv = $('.adj-img', ov);
+    const base = await editBase(p.blob, p.rot, p.crop, 900);
+    cv.width = base.width; cv.height = base.height;
+    const fmt = (k, v) => k === 'sat' ? v + ' %' : (v > 0 ? '+' : '') + v;
+    let raf = 0;
+    const paint = () => {
+      $$('.adj-row', ov).forEach(row => { const inp = $('input', row); a[inp.name] = +inp.value; $('output', row).textContent = fmt(inp.name, +inp.value); });
+      const c = mkCanvas(base.width, base.height); c.getContext('2d').drawImage(base, 0, 0);
+      cv.getContext('2d').drawImage(applyAdj(c, a), 0, 0);
+      const W = stage.clientWidth, H = stage.clientHeight, k = Math.min(W / cv.width, H / cv.height);
+      Object.assign(cv.style, { width: cv.width * k + 'px', height: cv.height * k + 'px', left: (W - cv.width * k) / 2 + 'px', top: (H - cv.height * k) / 2 + 'px' });
+    };
+    $$('.adj-row input', ov).forEach(inp => inp.oninput = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); });
+    const setAll = v => { for (const [k, x] of Object.entries(v)) $(`[name=${k}]`, ov).value = x; paint(); };
+    $('[data-a=bw]', ov).onclick = () => setAll({ sat: +$('[name=sat]', ov).value === 0 ? 100 : 0 });
+    $('[data-a=reset]', ov).onclick = () => setAll(ADJ0);
+    const finish = v => { removeEventListener('resize', paint); ov.remove(); resolve(v); };
+    $('[data-a=cancel]', ov).onclick = () => finish(null);
+    $('[data-a=one]', ov).onclick = () => finish({ scope: 'one', adj: { ...a } });
+    $('[data-a=day]', ov) && ($('[data-a=day]', ov).onclick = () => finish({ scope: 'day', adj: { ...a } }));
+    $('[data-a=allbw]', ov) && ($('[data-a=allbw]', ov).onclick = () => finish({ scope: 'all', bw: true }));
+    $('[data-a=allcol]', ov) && ($('[data-a=allcol]', ov).onclick = () => finish({ scope: 'all', bw: false }));
+    addEventListener('resize', paint);
+    paint();
   });
 }
 
@@ -2149,7 +2295,7 @@ const um = s => String(s ?? '').replace(/<[^>]+>/g, '');   // strip any html
 function newDeck(PptxGenJS, docName) {
   const pres = new PptxGenJS();
   pres.layout = 'LAYOUT_16x9';                 // 10 × 5.625 in
-  pres.author = 'LabTrack'; pres.company = 'LabTrack'; pres.title = docName;
+  pres.author = ''; pres.company = 'BiomimX'; pres.title = docName; pres.subject = docName;
   pres.theme = { headFontFace: PT.font, bodyFontFace: PT.font };
   const foot = um(docName).replace(/&/g, 'and');
   pres.defineSlideMaster({
@@ -2160,7 +2306,6 @@ function newDeck(PptxGenJS, docName) {
       { rect: { x: 0.6, y: 2.88, w: 1.2, h: 0.06, fill: { color: PT.primary } } },
       { placeholder: { options: { name: 'title', type: 'title', x: 0.6, y: 1.35, w: 8.8, h: 1.45, fontFace: PT.font, fontSize: 34, bold: true, color: PT.primary, align: 'left', valign: 'bottom', margin: 0 }, text: '' } },
       { placeholder: { options: { name: 'body', type: 'body', x: 0.6, y: 3.1, w: 8.8, h: 1.5, fontFace: PT.font, fontSize: 16, color: PT.dark, align: 'left', valign: 'top', margin: 0 }, text: '' } },
-      { text: { text: 'LabTrack report', options: { x: 0.6, y: 4.85, w: 5, h: 0.3, fontFace: PT.font, fontSize: 10, color: PT.muted, margin: 0 } } },
     ],
   });
   pres.defineSlideMaster({
@@ -2301,11 +2446,11 @@ async function deckExperiment(PptxGenJS, id, withPhotos) {
   const allCh = chips.flatMap(c => c.chambers);
   const cnt = s => allCh.filter(c => c.status === s).length;
   const cc = cellTotal(e.cellCount), copd = e.model === COPD_MODEL;
-  const name = `Experiment ${expNum(e)}${e.title ? ' – ' + e.title : ''}`;
+  const name = `Report ${e.title || 'Experiment ' + expNum(e)}`;
   const pres = newDeck(PptxGenJS, name);
 
   let sec = addSec(pres, 'Overview');
-  sTitle(pres, sec, name, [e.model || 'No model', e.status, e.seedingDate ? 'Seeded ' + fmtDate(e.seedingDate) : '', 'Report ' + fmtDate(todayISO())].filter(Boolean).join('  ·  '));
+  sTitle(pres, sec, name, [e.model || '', e.seedingDate ? 'Seeding ' + fmtDate(e.seedingDate) : ''].filter(Boolean).join('  ·  '));
   let s = sContent(pres, sec, 'Experiment at a glance');
   const day = e.seedingDate ? dayOf(e.seedingDate, todayISO()) : null;
   [[e.status === 'Finished' ? '–' : (day ?? '–'), 'Day'], [chips.length, 'Chips seeded'], [allCh.length, 'Chambers'], [cnt('failed'), 'Failed', cnt('failed') ? PT.failed : PT.primary]]
@@ -2437,7 +2582,7 @@ async function deckExperiment(PptxGenJS, id, withPhotos) {
       }
     }
   }
-  return { pres, file: `LabTrack_Report_Exp${pad2(e.number)}${e.title ? '_' + slug(e.title) : ''}_${todayISO()}.pptx` };
+  return { pres, file: `${name.replace(/[\\/:*?"<>|]+/g, '-').trim()}.pptx` };
 }
 
 /* ---------------- cell expansion deck ---------------- */

@@ -2,7 +2,7 @@
 /* LabTrack – experiments, chip chambers, daily photos, consumables storage.
    All data is stored locally in IndexedDB on this device. */
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 const MODELS = ['Lung-IPF', 'Lung-COPD', 'Heart-video', 'Heart-Electrophysiology', 'Knee', 'Synovium', 'Gut', 'Scar'];
 const COPD_MODEL = 'Lung-COPD';
 const CSE_REF = 0.07;            // CSE fraction = 0.07 / absorbance
@@ -48,6 +48,8 @@ const I = {
   adjust: svg('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'),
   crop: svg('<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
   cloud: svg('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>'),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  book: svg('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>'),
   grid: svg('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>'),
 };
 
@@ -92,10 +94,14 @@ function toast(msg, ms = 2200) {
 let dbp;
 function db() {
   if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('labtrack', 2);
+    const r = indexedDB.open('labtrack', 3);
     r.onupgradeneeded = ev => {
       const d = r.result;
       if (ev.oldVersion < 2 && !d.objectStoreNames.contains('expansions')) d.createObjectStore('expansions', { keyPath: 'id' });
+      if (ev.oldVersion < 3) {
+        if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('lib')) d.createObjectStore('lib', { keyPath: 'id' });
+      }
       if (ev.oldVersion >= 1) return;
       d.createObjectStore('experiments', { keyPath: 'id' });
       d.createObjectStore('chips', { keyPath: 'id' }).createIndex('expId', 'expId');
@@ -189,7 +195,7 @@ function setTab(t) { $$('#tabs a').forEach(a => a.classList.toggle('on', a.datas
 async function route() {
   revokeURLs();
   const p = (location.hash.slice(1) || '/').split('/').filter(Boolean);
-  setTab(p[0] === 'storage' || p[0] === 'item' ? 'storage' : p[0] === 'settings' ? 'settings' : p[0] === 'cexp' ? 'cexp' : 'exp');
+  setTab(p[0] === 'storage' || p[0] === 'item' ? 'storage' : p[0] === 'settings' || p[0] === 'library' ? 'settings' : p[0] === 'cexp' ? 'cexp' : p[0] === 'proj' ? 'proj' : 'exp');
   try {
     if (!p.length) return await viewExperiments();
     if (p[0] === 'exp' && p.length === 2) return await viewExperiment(p[1]);
@@ -204,6 +210,9 @@ async function route() {
     if (p[0] === 'storage') return await viewStorage();
     if (p[0] === 'item') return await viewItem(p[1]);
     if (p[0] === 'settings') return await viewSettings();
+    if (p[0] === 'library') return await viewLibrary();
+    if (p[0] === 'proj' && p.length === 1) return await viewProjects();
+    if (p[0] === 'proj' && p.length === 2) return await viewProject(p[1]);
     return await viewExperiments();
   } catch (e) {
     console.error(e);
@@ -292,7 +301,9 @@ async function viewExperiment(id) {
   const mcs = [...e.mediumChanges].sort((a, b) => b.date.localeCompare(a.date) || b.savedAt - a.savedAt);
   const sts = [...e.stainings].sort((a, b) => b.date.localeCompare(a.date) || b.savedAt - a.savedAt);
 
+  const projHTML = await expProjectsHTML(e);
   main.innerHTML = `
+  ${projHTML}
   <section class="card" id="info">
     <div class="grid2">
       <label class="span2">Title<input name="title" value="${esc(e.title)}"></label>
@@ -332,7 +343,7 @@ async function viewExperiment(id) {
     return `<button class="used rowbtn" data-cond="${c.id}"><span><b>${esc(c.name)}</b>${copd ? ` <span class="muted">${esc(condDesc(e, c))}</span>` : ''}</span><span class="muted">${n} chamber${n === 1 ? '' : 's'}</span></button>`;
   }).join('') : `<div class="muted">No conditions yet.${copd ? ' For COPD, define each condition with CSE and/or drugs – they drive the medium-change calculation.' : ''}</div>`}</div>
 
-  ${copd ? `<div class="sec-head"><h2>Drugs</h2><button class="btn" id="addDrug">${I.plus} Drug</button></div>
+  ${copd ? `<div class="sec-head"><h2>Drugs</h2><span class="btns"><button class="btn" id="reuseDrug">${I.book} Reuse</button><button class="btn" id="addDrug">${I.plus} Drug</button></span></div>
   <div class="card">${e.drugs.length ? e.drugs.map(d => `<button class="used rowbtn" data-drug="${d.id}"><span><b>${esc(d.name)}</b></span><span class="muted">${esc(drugDesc(d))}</span></button>`).join('')
     : '<div class="muted">No drugs yet. Add each drug with its dilution (ratio 1:X, or stock → final concentration).</div>'}</div>
 
@@ -392,10 +403,12 @@ async function viewExperiment(id) {
   ccRender();
   bindModelSelect($('#info [name=model]'), async m => { e.model = m; await saveExp(e); toast('Model: ' + m); rerender(); });
   $('#addChip').onclick = () => addChips(e, chips);
+  $('#addToProj').onclick = async () => { if (await expProjectDialog(e)) rerender(); };
   $$('[data-editchip]').forEach(b => b.onclick = () => editChip(e, chips.find(c => c.id === b.dataset.editchip)));
   $('#addCond').onclick = async () => { if (await condDialog(e, null)) rerender(); };
   $$('[data-cond]').forEach(b => b.onclick = async () => { if (await condDialog(e, e.conditions.find(c => c.id === b.dataset.cond))) rerender(); });
   $('#addDrug') && ($('#addDrug').onclick = async () => { if (await drugDialog(e, null)) rerender(); });
+  $('#reuseDrug') && ($('#reuseDrug').onclick = async () => { if (await drugLibraryDialog(e)) rerender(); });
   $$('[data-drug]').forEach(b => b.onclick = async () => { if (await drugDialog(e, e.drugs.find(d => d.id === b.dataset.drug))) rerender(); });
   $('#expExport').onclick = () => exportMenu('exp', id);
   $('#expDelete').onclick = async () => {
@@ -631,9 +644,11 @@ async function drugDialog(e, d) {
   const isNew = !d;
   d = d ? { ...d } : { id: uid(), name: '', mode: 'ratio', ratio: '', stock: '', stockUnit: 'mM', final: '', finalUnit: 'µM' };
   const unitOpts = cur => Object.keys(CONC_UNITS).map(u => `<option ${u === cur ? 'selected' : ''}>${u}</option>`).join('');
+  const lib = isNew ? await libAll('drug') : [];
   const r = await dialog({
     title: isNew ? 'New drug' : 'Edit drug',
-    body: `<label>Drug name<input name="name" required value="${esc(d.name)}"></label>
+    body: `${lib.length ? `<label>Start from a saved drug<select name="lib"><option value="">—</option>${lib.map(l => `<option value="${l.id}">${esc(l.name)} · ${esc(drugDesc(l))}</option>`).join('')}</select></label>` : ''}
+      <label>Drug name<input name="name" required value="${esc(d.name)}"></label>
       <div class="seg" id="modeSeg"><button type="button" data-m="ratio">Ratio 1:X</button><button type="button" data-m="conc">Stock → final</button></div>
       <input type="hidden" name="mode" value="${d.mode}">
       <div id="mRatio"><label>Dilution<input name="ratio" value="${d.ratio ? '1:' + d.ratio : ''}" placeholder="1:1000"></label></div>
@@ -655,6 +670,11 @@ async function drugDialog(e, d) {
         f.final.setCustomValidity(m === 'conc' && !fr ? 'Units must be compatible and final ≤ stock' : '');
       };
       $$('#modeSeg button', dl).forEach(b => b.onclick = () => { f.mode.value = b.dataset.m; upd(); });
+      f.lib && f.lib.addEventListener('change', () => {
+        const l = lib.find(x => x.id === f.lib.value); if (!l) return;
+        f.name.value = l.name; f.mode.value = l.mode; f.ratio.value = l.ratio ? '1:' + l.ratio : '';
+        f.stock.value = l.stock ?? ''; f.stockUnit.value = l.stockUnit || 'mM'; f.final.value = l.final ?? ''; f.finalUnit.value = l.finalUnit || 'µM'; upd();
+      });
       $('form', dl).addEventListener('input', upd); $('form', dl).addEventListener('change', upd); upd();
     },
   });
@@ -668,7 +688,104 @@ async function drugDialog(e, d) {
   Object.assign(d, { name: r.data.name.trim(), mode: r.data.mode, ratio: parseRatio(r.data.ratio) || '', stock: r.data.stock, stockUnit: r.data.stockUnit, final: r.data.final, finalUnit: r.data.finalUnit });
   const i = e.drugs.findIndex(x => x.id === d.id);
   if (i < 0) e.drugs.push(d); else e.drugs[i] = d;
-  await saveExp(e); return true;
+  await saveExp(e); await libRemember('drug', d, `${expNum(e)} ${e.title || ''}`.trim()); return true;
+}
+
+/* ---------------- library: saved antibody panels & drugs (reusable across experiments) ---------------- */
+const abKey = a => `${String(a.name || '').trim().toLowerCase()}@${a.dilution || ''}`;
+const panelSig = s => ['primary', 'secondary'].map(k => (s[k] || []).filter(a => a.itemId && a.name).map(abKey).join('+')).join('|');
+const drugSig = d => `${String(d.name || '').trim().toLowerCase()}|${d.mode === 'conc' ? `${d.stock}${d.stockUnit}>${d.final}${d.finalUnit}` : '1:' + d.ratio}`;
+const panelDesc = l => ['primary', 'secondary'].map(k => (l[k] || []).filter(a => a.name).map(a => `${a.name}${a.dilution ? ' 1:' + a.dilution : ''}`).join(', ')).filter(Boolean).join('  →  ');
+async function libAll(kind) { return (await all('lib')).filter(l => l.kind === kind).sort((a, b) => (b.usedAt || 0) - (a.usedAt || 0)); }
+// the record id is derived from the content, so the same panel / drug saved on two devices is one record
+function hash32(str) { let h = 0x811c9dc5; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); }
+async function libRemember(kind, obj, from, at) {
+  const sig = kind === 'ab' ? panelSig(obj) : drugSig(obj);
+  if (!sig.replace(/[|+]/g, '')) return;
+  const id = `${kind}-${hash32(sig)}-${sig.length}`;
+  const ex = await get('lib', id);
+  const t = at || now();
+  if (at && ex && (ex.usedAt || 0) >= at) return;
+  const strip = arr => (arr || []).filter(a => a.itemId).map(a => ({ itemId: a.itemId, name: a.name, dilution: a.dilution }));
+  const base = kind === 'ab'
+    ? { title: obj.title || ex?.title || '', primary: strip(obj.primary), secondary: strip(obj.secondary), markers: Object.fromEntries(WAVELENGTHS.map(w => [w, obj.imaging?.[w]?.marker || ''])), vol: obj.volPerChamber, extra: obj.extraPct }
+    : { name: obj.name, mode: obj.mode, ratio: obj.ratio, stock: obj.stock, stockUnit: obj.stockUnit, final: obj.final, finalUnit: obj.finalUnit };
+  await put('lib', { ...(ex || { id, kind, createdAt: t }), ...base, sig, usedAt: t, from: from || ex?.from || '', updatedAt: t });
+}
+// first start of v1.12: fill the library from the stainings and drugs already recorded
+async function seedLibrary() {
+  if (await get('meta', 'libSeeded')) return;
+  const exps = (await all('experiments')).sort((a, b) => a.number - b.number);
+  for (const e of exps) {
+    const from = `${expNum(e)} ${e.title || ''}`.trim();
+    for (const st of e.stainings || []) await libRemember('ab', st, from, st.savedAt || e.updatedAt || 1);
+    for (const d of e.drugs || []) if (drugFraction(d)) await libRemember('drug', d, from, e.updatedAt || 1);
+  }
+  await tx(['meta'], 'readwrite', t => { t.objectStore('meta').put({ key: 'libSeeded', at: now() }); });
+}
+// saved panel -> staining slots (antibodies no longer in Storage become "Other")
+function panelToSlots(l, abItems) {
+  const conv = arr => [0, 1, 2].map(i => {
+    const a = arr?.[i]; if (!a) return { itemId: '', name: '', dilution: '' };
+    const inSt = abItems.find(it => it.id === a.itemId) || abItems.find(it => it.name.trim().toLowerCase() === String(a.name).trim().toLowerCase());
+    return inSt ? { itemId: inSt.id, name: inSt.name, dilution: a.dilution } : { itemId: '__other', name: a.name, dilution: a.dilution };
+  });
+  return { primary: conv(l.primary), secondary: conv(l.secondary) };
+}
+// experiment page: add drugs from the library or copy drugs + conditions from an earlier experiment
+async function drugLibraryDialog(e) {
+  const [lib, exps] = await Promise.all([libAll('drug'), all('experiments')]);
+  const others = exps.filter(x => x.id !== e.id && (x.drugs?.length || x.conditions?.length)).sort((a, b) => b.number - a.number);
+  const have = new Set(e.drugs.map(drugSig));
+  const r = await dialog({
+    title: 'Reuse drugs', wide: true,
+    body: `<h3 class="subh" style="margin-top:0">Saved drugs</h3>
+      ${lib.length ? `<div class="liblist">${lib.map(d => `<label class="check"><input type="checkbox" name="d_${d.id}" ${have.has(d.sig) ? 'disabled' : ''}>
+        <span><b>${esc(d.name)}</b> <span class="muted">${esc(drugDesc(d))}${have.has(d.sig) ? ' · already in this experiment' : ''}</span></span></label>`).join('')}</div>`
+        : '<p class="muted">No saved drugs yet – every drug you save in an experiment is added here automatically.</p>'}
+      <h3 class="subh">Or copy from an earlier experiment</h3>
+      <label>Experiment<select name="src"><option value="">—</option>${others.map(x => `<option value="${x.id}">${expNum(x)} ${esc(x.title || '')} (${x.drugs?.length || 0} drugs, ${x.conditions?.length || 0} conditions)</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="conds" checked> Also copy its conditions (CSE / drug combinations)</label>`,
+    actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Add', value: 'ok', cls: 'primary' }],
+  });
+  if (!r.ok) return false;
+  let nD = 0, nC = 0;
+  const addDrug = d => {
+    const ex = e.drugs.find(x => drugSig(x) === drugSig(d));
+    if (ex) return ex.id;
+    const nd = { id: uid(), name: d.name, mode: d.mode, ratio: d.ratio, stock: d.stock, stockUnit: d.stockUnit, final: d.final, finalUnit: d.finalUnit };
+    e.drugs.push(nd); nD++; return nd.id;
+  };
+  lib.filter(d => r.data['d_' + d.id]).forEach(addDrug);
+  const src = others.find(x => x.id === r.data.src);
+  if (src) {
+    const map = {};
+    (src.drugs || []).forEach(d => { map[d.id] = addDrug(d); });
+    if (r.data.conds) for (const c of src.conditions || []) {
+      if (e.conditions.some(x => x.name.trim().toLowerCase() === c.name.trim().toLowerCase())) continue;
+      e.conditions.push({ id: uid(), name: c.name, cse: !!c.cse, drugIds: (c.drugIds || []).map(id => map[id]).filter(Boolean) }); nC++;
+    }
+  }
+  if (!nD && !nC) { toast('Nothing new to add'); return false; }
+  await saveExp(e);
+  toast(`Added ${nD} drug${nD === 1 ? '' : 's'}${nC ? ` and ${nC} condition${nC === 1 ? '' : 's'}` : ''}`);
+  return true;
+}
+async function viewLibrary() {
+  setHeader('Saved panels & drugs', { back: '#/settings' });
+  const [abs, drugs] = await Promise.all([libAll('ab'), libAll('drug')]);
+  main.innerHTML = `
+  <p class="muted" style="margin:4px 2px 0;font-size:13px">Every staining and every drug you save is remembered here, so you can repeat it in later experiments: <b>Repeat a saved panel</b> at the top of a new staining, <b>Reuse</b> in the Drugs section of an experiment.</p>
+  <div class="sec-head"><h2>Antibody panels (${abs.length})</h2></div>
+  <div class="card">${abs.length ? abs.map(l => `<div class="used"><span><b>${esc(l.title || 'Panel')}</b><br><span class="muted">${esc(panelDesc(l))}</span>${l.from ? `<br><span class="muted" style="font-size:12px">Last used: ${esc(l.from)}</span>` : ''}</span>
+      <button class="icon sm" data-rm="${l.id}" title="Remove">${I.trash}</button></div>`).join('') : '<div class="muted">No panels yet.</div>'}</div>
+  <div class="sec-head"><h2>Drugs (${drugs.length})</h2></div>
+  <div class="card">${drugs.length ? drugs.map(d => `<div class="used"><span><b>${esc(d.name)}</b> <span class="muted">${esc(drugDesc(d))}</span>${d.from ? `<br><span class="muted" style="font-size:12px">Last used: ${esc(d.from)}</span>` : ''}</span>
+      <button class="icon sm" data-rm="${d.id}" title="Remove">${I.trash}</button></div>`).join('') : '<div class="muted">No drugs yet.</div>'}</div>`;
+  $$('[data-rm]').forEach(b => b.onclick = async () => {
+    if (!await confirmDlg('Remove from library?', 'It will no longer be offered. Experiments that already use it are not changed.', 'Remove', 'danger')) return;
+    await del('lib', b.dataset.rm); rerender();
+  });
 }
 
 /* ---------------- COPD medium change ---------------- */
@@ -800,6 +917,7 @@ async function viewStaining(expId, sid) {
   const old = isNew ? null : e.stainings.find(s => s.id === sid);
   if (!isNew && !old) return go('#/exp/' + expId);
   const abItems = items.filter(i => /antibod/i.test(i.category || '')).sort((a, b) => a.name.localeCompare(b.name));
+  const panels = await libAll('ab');
   const nonFailed = chips.flatMap(c => c.chambers).filter(ch => ch.status !== 'failed').length;
   const emptySlot = () => ({ itemId: '', name: '', dilution: '' });
   const s = old ? JSON.parse(JSON.stringify(old)) : {
@@ -832,6 +950,8 @@ async function viewStaining(expId, sid) {
     </div>
     <p class="muted calcnote" style="margin:0">Non-failed chambers in this experiment: ${nonFailed}</p>
   </section>
+  ${panels.length ? `<section class="card"><label style="margin:0">Repeat a saved antibody panel<select id="panelPick"><option value="">—</option>${panels.map(l => `<option value="${l.id}">${esc(l.title || 'Panel')} · ${esc(clip(panelDesc(l), 80))}</option>`).join('')}</select></label>
+    <p class="muted calcnote" style="margin:6px 0 0">Fills antibodies, dilutions${isNew ? ', markers and volume' : ''} from a previous staining.</p></section>` : ''}
   ${abItems.length ? '' : '<div class="warn">No antibodies in Storage yet. Add them in Storage with category <b>Antibodies</b> to pick them here (or use "Other").</div>'}
   <div class="sec-head"><h2>Primary antibodies</h2></div>
   <section class="card">${[0, 1, 2].map(i => slot('p', i, s.primary[i] || emptySlot())).join('')}</section>
@@ -858,6 +978,20 @@ async function viewStaining(expId, sid) {
 
   const form = $('#sform'), f = form.elements;
   form.addEventListener('submit', ev => ev.preventDefault());
+  $('#panelPick') && ($('#panelPick').onchange = ev => {
+    const l = panels.find(x => x.id === ev.target.value); if (!l) return;
+    const sl = panelToSlots(l, abItems);
+    for (const [pre, arr] of [['p', sl.primary], ['s', sl.secondary]]) arr.forEach((a, i) => {
+      const sel = f[`${pre}${i}_item`];
+      if (a.itemId && a.itemId !== '__other' && ![...sel.options].some(o => o.value === a.itemId)) sel.add(new Option(a.name, a.itemId), sel.options[1]);
+      sel.value = a.itemId; f[`${pre}${i}_dil`].value = a.dilution ? '1:' + a.dilution : ''; f[`${pre}${i}_name`].value = a.itemId === '__other' ? a.name : '';
+    });
+    if (!f.title.value && l.title) f.title.value = l.title;
+    WAVELENGTHS.forEach(w => { const m = f[`img_${w}_marker`]; if (!m.value && l.markers?.[w]) m.value = l.markers[w]; });
+    if (isNew && l.vol) f.vol.value = l.vol;
+    if (isNew && l.extra != null) f.extra.value = l.extra;
+    render(); toast('Panel loaded – check the number of chambers');
+  });
   const readSlots = pre => [0, 1, 2].map(i => {
     const itemId = f[`${pre}${i}_item`].value;
     const it = abItems.find(x => x.id === itemId);
@@ -922,6 +1056,7 @@ async function viewStaining(expId, sid) {
     const i = e.stainings.findIndex(x => x.id === s.id);
     if (i < 0) e.stainings.push(s); else e.stainings[i] = s;
     await saveExp(e);
+    await libRemember('ab', s, `${expNum(e)} ${e.title || ''}`.trim());
     toast(skipped.length ? `Saved. Not deducted (unit not µL/mL): ${skipped.join(', ')}` : 'Staining saved', skipped.length ? 5000 : 2200);
     goBack('#/exp/' + expId);
   };
@@ -2716,7 +2851,7 @@ async function deckStorage(PptxGenJS, withHist) {
    ========================================================= */
 const SYNC_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const DRIVE = 'https://www.googleapis.com/drive/v3', DRIVE_UP = 'https://www.googleapis.com/upload/drive/v3';
-const SYNC_STORES = { experiments: 'e', chips: 'c', photos: 'p', expansions: 'x', items: 'i' };
+const SYNC_STORES = { experiments: 'e', chips: 'c', photos: 'p', expansions: 'x', items: 'i', projects: 'j', lib: 'l' };
 const sync = { token: null, exp: 0, running: false, queued: false, state: 'off', msg: '', timer: null, applying: false, progress: '' };
 class SyncAuthError extends Error { constructor() { super('Google sign-in needed'); } }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -2809,7 +2944,7 @@ async function pool(items, n, fn) { let i = 0; await Promise.all(Array.from({ le
 
 /* ---- local index: key -> { u, obj } ---- */
 async function localIndex() {
-  const [exps, chips, photos, xs, items, movs, models] = await Promise.all([all('experiments'), all('chips'), all('photos'), all('expansions'), all('items'), all('movements'), get('meta', 'models')]);
+  const [exps, chips, photos, xs, items, movs, models, projs, libs] = await Promise.all([all('experiments'), all('chips'), all('photos'), all('expansions'), all('items'), all('movements'), get('meta', 'models'), all('projects'), all('lib')]);
   const idx = new Map();
   const u = o => o.updatedAt || o.createdAt || 0;
   exps.forEach(o => idx.set('e:' + o.id, { u: u(o), obj: o }));
@@ -2817,11 +2952,13 @@ async function localIndex() {
   photos.forEach(o => idx.set('p:' + o.id, { u: u(o), obj: o }));
   xs.forEach(o => idx.set('x:' + o.id, { u: u(o), obj: o }));
   items.forEach(o => idx.set('i:' + o.id, { u: u(o), obj: o }));
+  projs.forEach(o => idx.set('j:' + o.id, { u: u(o), obj: o }));
+  libs.forEach(o => idx.set('l:' + o.id, { u: u(o), obj: o }));
   for (const [itemId, list] of Object.entries(groupBy(movs, 'itemId'))) idx.set('m:' + itemId, { u: Math.max(...list.map(m => Date.parse(m.date) || 0)), n: list.length, obj: list });
   if (models) idx.set('meta:models', { u: models.updatedAt || 0, obj: models });
   return idx;
 }
-const STORE_OF = { e: 'experiments', c: 'chips', p: 'photos', x: 'expansions', i: 'items' };
+const STORE_OF = { e: 'experiments', c: 'chips', p: 'photos', x: 'expansions', i: 'items', j: 'projects', l: 'lib' };
 
 function setSyncState(state, msg = '') {
   sync.state = state; sync.msg = msg;
@@ -3006,6 +3143,419 @@ async function disconnectSync() {
 }
 
 /* =========================================================
+   PROJECTS – experiments grouped in phases and objectives,
+   with numbers, statistics and chip–condition pairings
+   ========================================================= */
+const projScopeMem = {}, projPairMode = { v: 'exp' };
+async function saveProj(p) { p.updatedAt = now(); await put('projects', p); }
+const projPhase = (p, id) => p.phases.find(x => x.id === id);
+const projObj = (p, id) => { for (const ph of p.phases) { const o = ph.objectives.find(x => x.id === id); if (o) return { ph, o }; } return null; };
+const pct = (a, b) => (b ? Math.round(a / b * 100) : 0) + '%';
+function projShape(p) {
+  p.phases ||= []; p.exps ||= [];
+  p.phases.forEach(ph => { ph.objectives ||= []; });
+  return p;
+}
+async function projData() {
+  const [exps, chips] = await Promise.all([all('experiments'), all('chips')]);
+  return { expMap: Object.fromEntries(exps.map(e => [e.id, e])), chipsByExp: groupBy(chips, 'expId'), exps };
+}
+// links of the project restricted to a scope: 'all' | 'ph:<id>' | 'ob:<id>' | 'none'
+function scopeLinks(p, scope, expMap) {
+  return p.exps.filter(l => expMap[l.expId] && (scope === 'all' || (scope === 'none' && !projPhase(p, l.phaseId))
+    || (scope.startsWith('ph:') && l.phaseId === scope.slice(3)) || (scope.startsWith('ob:') && (l.objIds || []).includes(scope.slice(3)))));
+}
+function scopeName(p, scope) {
+  if (scope === 'all') return 'Whole project';
+  if (scope === 'none') return 'No phase';
+  if (scope.startsWith('ph:')) return projPhase(p, scope.slice(3))?.name || 'Phase';
+  const r = projObj(p, scope.slice(3)); return r ? `${r.ph.name} › ${r.o.name}` : 'Objective';
+}
+function projStats(links, expMap, chipsByExp) {
+  const S = { nExp: 0, nChips: 0, nCh: 0, ok: 0, low: 0, failed: 0, reasons: {}, cells: 0, nCells: 0, mcs: 0, stains: 0, models: new Set(), conds: new Map(), pairs: [], seeds: [] };
+  const seen = new Set();
+  for (const l of links) {
+    const e = expMap[l.expId]; if (!e || seen.has(e.id)) continue; seen.add(e.id);
+    S.nExp++; if (e.model) S.models.add(e.model); if (e.seedingDate) S.seeds.push(e.seedingDate);
+    const ct = cellTotal(e.cellCount); if (ct) { S.cells += ct.total; S.nCells++; }
+    S.mcs += (e.mediumChanges || []).length; S.stains += (e.stainings || []).length;
+    const chips = (chipsByExp[e.id] || []).slice().sort((a, b) => a.index - b.index || a.letter.localeCompare(b.letter));
+    for (const c of chips) {
+      S.nChips++;
+      const row = { e, l, c, ch: [] };
+      c.chambers.forEach((ch, i) => {
+        const st = CH_STATUS[ch.status] ? ch.status : 'ok';
+        S.nCh++; S[st]++;
+        if (st === 'failed') { const r = ch.failReason || 'Not specified'; S.reasons[r] = (S.reasons[r] || 0) + 1; }
+        const name = (chCondName(e, c, i) || '').trim() || 'No condition';
+        const k = name.toLowerCase();
+        if (!S.conds.has(k)) S.conds.set(k, { name, exps: new Set(), chips: new Set(), nCh: 0, ok: 0, low: 0, failed: 0, where: [] });
+        const cd = S.conds.get(k);
+        cd.exps.add(e.id); cd.chips.add(c.id); cd.nCh++; cd[st]++;
+        cd.where.push({ e, c, n: i + 1, st, reason: ch.failReason || '' });
+        row.ch.push({ n: i + 1, st, cond: name, reason: ch.failReason || '' });
+      });
+      S.pairs.push(row);
+    }
+  }
+  S.seeds.sort();
+  return S;
+}
+const chBadge = (letter, x) => `<span class="chb st-${x.st}" title="${esc(CH_STATUS[x.st] + (x.reason ? ' – ' + x.reason : ''))}">${esc(letter)}${x.n}</span>`;
+function statTiles(S) {
+  return `<div class="stats">
+    <div><b>${S.nExp}</b><span>Experiments</span></div><div><b>${S.nChips}</b><span>Chips</span></div>
+    <div><b>${S.nCh}</b><span>Chambers</span></div><div><b style="color:${S.failed ? 'var(--failed)' : 'inherit'}">${pct(S.failed, S.nCh)}</b><span>Failed</span></div></div>
+    <div class="stbar">${S.nCh ? ['ok', 'low', 'failed'].map(k => S[k] ? `<span class="st-${k}" style="flex:${S[k]}"></span>` : '').join('') : '<span></span>'}</div>
+    <div class="stleg"><span><span class="dot ok"></span>OK ${S.ok} (${pct(S.ok, S.nCh)})</span><span><span class="dot low"></span>Low ${S.low} (${pct(S.low, S.nCh)})</span><span><span class="dot failed"></span>Failed ${S.failed} (${pct(S.failed, S.nCh)})</span></div>
+    ${Object.keys(S.reasons).length ? `<div class="kv"><span>Failure reasons</span><b>${Object.entries(S.reasons).sort((a, b) => b[1] - a[1]).map(([r, n]) => `${esc(r)} ${n}`).join(' · ')}</b></div>` : ''}
+    ${S.nCells ? `<div class="kv"><span>Cells harvested (total of ${S.nCells} exp.)</span><b>${fmtSci(S.cells)}</b></div>` : ''}
+    <div class="kv"><span>Medium changes · stainings</span><b>${S.mcs} · ${S.stains}</b></div>
+    ${S.models.size ? `<div class="kv"><span>Models</span><b>${[...S.models].map(esc).join(', ')}</b></div>` : ''}
+    ${S.seeds.length ? `<div class="kv"><span>Seeding dates</span><b>${fmtDate(S.seeds[0])}${S.seeds.length > 1 ? ' – ' + fmtDate(S.seeds[S.seeds.length - 1]) : ''}</b></div>` : ''}`;
+}
+const condRowsSorted = S => [...S.conds.values()].sort((a, b) => (a.name === 'No condition') - (b.name === 'No condition') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+async function viewProjects() {
+  setHeader('Projects');
+  const [projs, d] = await Promise.all([all('projects'), projData()]);
+  projs.forEach(projShape);
+  projs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  main.innerHTML = `${projs.length ? projs.map(p => {
+    const S = projStats(p.exps, d.expMap, d.chipsByExp);
+    const nObj = p.phases.reduce((t, ph) => t + ph.objectives.length, 0);
+    return `<a class="card exp-card" href="#/proj/${p.id}">
+      <div class="row"><span class="title">${esc(p.name)}</span></div>
+      ${p.description ? `<div class="meta">${esc(clip(p.description, 140))}</div>` : ''}
+      <div class="meta">${p.phases.length} phase${p.phases.length === 1 ? '' : 's'} · ${nObj} objective${nObj === 1 ? '' : 's'} · ${S.nExp} experiment${S.nExp === 1 ? '' : 's'}</div>
+      <div class="meta">${S.nChips} chips · ${S.nCh} chambers${S.nCh ? ` · <span class="dot ok"></span>${S.ok} <span class="dot low"></span>${S.low} <span class="dot failed"></span>${S.failed} (${pct(S.failed, S.nCh)} failed)` : ''}</div></a>`;
+  }).join('') : '<div class="empty">No projects yet.<br>A project groups experiments in <b>phases</b> and <b>objectives</b> and gives you numbers, statistics and chip–condition pairings for each of them.</div>'}
+  <button class="fab" id="newProj">${I.plus}<span>New project</span></button>`;
+  $('#newProj').onclick = async () => { const p = await projDialog(null); if (p) go('#/proj/' + p.id); };
+}
+async function projDialog(p) {
+  const isNew = !p;
+  const r = await dialog({
+    title: isNew ? 'New project' : 'Edit project',
+    body: `<label>Project name<input name="name" required value="${esc(p?.name)}" placeholder="e.g. COPD drug screening"></label>
+      <label>Description / aim<textarea name="description" rows="3">${esc(p?.description)}</textarea></label>
+      ${isNew ? '<label>Phases <span class="muted">(one per line, optional)</span><textarea name="phases" rows="3" placeholder="Phase 1 – model set-up\nPhase 2 – drug testing"></textarea></label>' : ''}`,
+    actions: [...(isNew ? [] : [{ label: 'Delete', value: 'delete', cls: 'danger', novalidate: true }]), { label: 'Cancel', value: 'cancel' }, { label: isNew ? 'Create' : 'Save', value: 'ok', cls: 'primary' }],
+  });
+  if (r.action === 'delete') {
+    if (!await confirmDlg('Delete project?', `${esc(p.name)} will be deleted. Its experiments are <b>not</b> deleted.`, 'Delete', 'danger')) return null;
+    await del('projects', p.id); goBack('#/proj'); return null;
+  }
+  if (!r.ok) return null;
+  if (isNew) {
+    p = { id: uid(), name: r.data.name.trim(), description: r.data.description.trim(), createdAt: now(),
+      phases: (r.data.phases || '').split('\n').map(x => x.trim()).filter(Boolean).map(name => ({ id: uid(), name, objectives: [] })), exps: [] };
+  } else Object.assign(p, { name: r.data.name.trim(), description: r.data.description.trim() });
+  await saveProj(p); return p;
+}
+async function phaseDialog(p, ph) {
+  const isNew = !ph;
+  const r = await dialog({
+    title: isNew ? 'New phase' : 'Edit phase',
+    body: `<label>Phase name<input name="name" required value="${esc(ph?.name)}" placeholder="e.g. Phase 2 – drug testing"></label>
+      <label>Notes<textarea name="notes" rows="2">${esc(ph?.notes)}</textarea></label>`,
+    actions: [...(isNew ? [] : [{ label: 'Delete', value: 'delete', cls: 'danger', novalidate: true }]), { label: 'Cancel', value: 'cancel' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+  });
+  if (r.action === 'delete') {
+    if (!await confirmDlg('Delete phase?', `${esc(ph.name)} and its objectives will be removed. Its experiments stay in the project without a phase.`, 'Delete', 'danger')) return false;
+    const objIds = ph.objectives.map(o => o.id);
+    p.phases = p.phases.filter(x => x.id !== ph.id);
+    p.exps.forEach(l => { if (l.phaseId === ph.id) l.phaseId = ''; l.objIds = (l.objIds || []).filter(x => !objIds.includes(x)); });
+    await saveProj(p); return true;
+  }
+  if (!r.ok) return false;
+  if (isNew) p.phases.push({ id: uid(), name: r.data.name.trim(), notes: r.data.notes.trim(), objectives: [] });
+  else Object.assign(ph, { name: r.data.name.trim(), notes: r.data.notes.trim() });
+  await saveProj(p); return true;
+}
+async function objectiveDialog(p, ph, o) {
+  const isNew = !o;
+  const r = await dialog({
+    title: isNew ? `New objective – ${esc(ph.name)}` : 'Edit objective',
+    body: `<label>Objective<input name="name" required value="${esc(o?.name)}" placeholder="e.g. Dose-response of drug X"></label>
+      <label>Notes / expected outcome<textarea name="notes" rows="2">${esc(o?.notes)}</textarea></label>`,
+    actions: [...(isNew ? [] : [{ label: 'Delete', value: 'delete', cls: 'danger', novalidate: true }]), { label: 'Cancel', value: 'cancel' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+  });
+  if (r.action === 'delete') {
+    if (!await confirmDlg('Delete objective?', `${esc(o.name)} will be removed. Its experiments stay in the phase.`, 'Delete', 'danger')) return false;
+    ph.objectives = ph.objectives.filter(x => x.id !== o.id);
+    p.exps.forEach(l => { l.objIds = (l.objIds || []).filter(x => x !== o.id); });
+    await saveProj(p); return true;
+  }
+  if (!r.ok) return false;
+  if (isNew) ph.objectives.push({ id: uid(), name: r.data.name.trim(), notes: r.data.notes.trim() });
+  else Object.assign(o, { name: r.data.name.trim(), notes: r.data.notes.trim() });
+  await saveProj(p); return true;
+}
+// phase select + objective checkboxes (objectives of the chosen phase)
+function assignFields(p, phaseId, objIds) {
+  return `<label>Phase<select name="phase"><option value="">— no phase —</option>${p.phases.map(ph => `<option value="${ph.id}" ${ph.id === phaseId ? 'selected' : ''}>${esc(ph.name)}</option>`).join('')}</select></label>
+    <div class="objchecks">${p.phases.map(ph => `<div data-ph="${ph.id}" ${ph.id === phaseId ? '' : 'hidden'}>${ph.objectives.length
+      ? `<div class="muted" style="font-size:13px;font-weight:600;margin:4px 0">Objectives</div>${ph.objectives.map(o => `<label class="check"><input type="checkbox" name="o_${o.id}" ${(objIds || []).includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`).join('')}`
+      : '<p class="muted" style="font-size:13px">This phase has no objectives yet.</p>'}</div>`).join('')}</div>`;
+}
+function bindAssign(dl) {
+  const sel = $('[name=phase]', dl);
+  const upd = () => $$('.objchecks [data-ph]', dl).forEach(x => { x.hidden = x.dataset.ph !== sel.value; });
+  sel.addEventListener('change', upd); upd();
+}
+const readAssign = (p, data) => {
+  const ph = projPhase(p, data.phase);
+  return { phaseId: ph ? ph.id : '', objIds: ph ? ph.objectives.filter(o => data['o_' + o.id]).map(o => o.id) : [] };
+};
+async function addExpsDialog(p, expMap, preset) {
+  const inProj = new Set(p.exps.map(l => l.expId));
+  const cand = Object.values(expMap).filter(e => !inProj.has(e.id)).sort((a, b) => b.number - a.number);
+  if (!cand.length) { toast('All experiments are already in this project'); return false; }
+  const ph0 = preset?.phaseId || '', ob0 = preset?.objIds || [];
+  const r = await dialog({
+    title: 'Add experiments', wide: true,
+    body: `<div class="liblist">${cand.map(e => `<label class="check"><input type="checkbox" name="e_${e.id}"> <span><b>${expNum(e)}</b> ${esc(e.title || 'Untitled')} <span class="muted">${esc(e.model || '')}${e.seedingDate ? ' · ' + fmtDate(e.seedingDate) : ''}</span></span></label>`).join('')}</div>
+      <h3 class="subh">Assign to</h3>${assignFields(p, ph0, ob0)}`,
+    actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Add', value: 'ok', cls: 'primary' }],
+    onMount: bindAssign,
+  });
+  if (!r.ok) return false;
+  const a = readAssign(p, r.data);
+  const sel = cand.filter(e => r.data['e_' + e.id]);
+  if (!sel.length) { toast('No experiment selected'); return false; }
+  sel.forEach(e => p.exps.push({ expId: e.id, ...a, objIds: [...a.objIds] }));
+  await saveProj(p); toast(`${sel.length} experiment${sel.length === 1 ? '' : 's'} added`); return true;
+}
+async function assignDialog(p, l, e) {
+  const r = await dialog({
+    title: `${expNum(e)} ${esc(e.title || '')}`,
+    body: assignFields(p, l.phaseId, l.objIds),
+    actions: [{ label: 'Remove from project', value: 'remove', cls: 'danger', novalidate: true }, { label: 'Cancel', value: 'cancel' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+    onMount: bindAssign,
+  });
+  if (r.action === 'remove') { p.exps = p.exps.filter(x => x !== l); await saveProj(p); return true; }
+  if (!r.ok) return false;
+  Object.assign(l, readAssign(p, r.data)); await saveProj(p); return true;
+}
+// from the experiment page
+async function expProjectDialog(e) {
+  const projs = (await all('projects')).map(projShape).sort((a, b) => a.name.localeCompare(b.name));
+  const avail = projs.filter(p => !p.exps.some(l => l.expId === e.id));
+  if (!avail.length) {
+    if (!await confirmDlg('No project available', projs.length ? 'This experiment is already in all your projects. Create a new project?' : 'You have no projects yet. Create one now?', 'New project')) return false;
+    const p = await projDialog(null); if (!p) return false; avail.push(p);
+  }
+  let cur = avail[0];
+  const r = await dialog({
+    title: 'Add to project',
+    body: `<label>Project<select name="proj">${avail.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><div id="asg">${assignFields(cur, '', [])}</div>`,
+    actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Add', value: 'ok', cls: 'primary' }],
+    onMount: dl => {
+      bindAssign(dl);
+      $('[name=proj]', dl).addEventListener('change', ev => { cur = avail.find(p => p.id === ev.target.value); $('#asg', dl).innerHTML = assignFields(cur, '', []); bindAssign(dl); });
+    },
+  });
+  if (!r.ok) return false;
+  const p = avail.find(x => x.id === r.data.proj);
+  p.exps.push({ expId: e.id, ...readAssign(p, r.data) }); await saveProj(p);
+  toast('Added to ' + p.name); return true;
+}
+async function expProjectsHTML(e) {
+  const projs = (await all('projects')).map(projShape).filter(p => p.exps.some(l => l.expId === e.id));
+  const tags = projs.flatMap(p => p.exps.filter(l => l.expId === e.id).map(l => {
+    const ph = projPhase(p, l.phaseId), obs = (l.objIds || []).map(id => projObj(p, id)?.o.name).filter(Boolean);
+    return `<a class="ptag" href="#/proj/${p.id}">${I.folder}<span><b>${esc(p.name)}</b>${ph ? ' › ' + esc(ph.name) : ''}${obs.length ? ' › ' + obs.map(esc).join(', ') : ''}</span></a>`;
+  }));
+  return `<div class="projline">${tags.join('')}<button class="btn sm" id="addToProj">${I.plus} Project</button></div>`;
+}
+
+async function viewProject(id) {
+  const p = await get('projects', id);
+  if (!p) return go('#/proj');
+  projShape(p);
+  const d = await projData();
+  const { expMap, chipsByExp } = d;
+  let scope = projScopeMem[id] || 'all';
+  if ((scope.startsWith('ph:') && !projPhase(p, scope.slice(3))) || (scope.startsWith('ob:') && !projObj(p, scope.slice(3)))) scope = 'all';
+  const links = scopeLinks(p, scope, expMap);
+  const S = projStats(links, expMap, chipsByExp);
+  const missing = p.exps.filter(l => !expMap[l.expId]).length;
+  const hasNone = p.exps.some(l => expMap[l.expId] && !projPhase(p, l.phaseId));
+  setHeader(p.name, { back: '#/proj', actions: `<button class="icon" id="pExport" title="Export">${I.download}</button><button class="icon" id="pEdit" title="Edit project">${I.edit}</button>` });
+  // overview by phase / objective
+  const ovRow = (label, sc, lk, cls = '') => { const s = projStats(lk, expMap, chipsByExp);
+    return `<tr class="${cls}" data-scope="${sc}"><td>${label}</td><td class="num">${s.nExp}</td><td class="num">${s.nCh}</td><td class="num">${s.ok}</td><td class="num">${s.low}</td><td class="num">${s.failed}</td><td class="num"><b>${s.nCh ? pct(s.failed, s.nCh) : '–'}</b></td></tr>`; };
+  const overview = `<table class="calc ovtab"><thead><tr><th>Phase / objective</th><th>Exp.</th><th>Ch.</th><th>OK</th><th>Low</th><th>Fail</th><th>Fail %</th></tr></thead><tbody>
+    ${p.phases.map(ph => ovRow(`<b>${esc(ph.name)}</b>`, 'ph:' + ph.id, scopeLinks(p, 'ph:' + ph.id, expMap), 'phrow')
+      + ph.objectives.map(o => ovRow(`<span class="ind">${esc(o.name)}</span>`, 'ob:' + o.id, scopeLinks(p, 'ob:' + o.id, expMap))).join('')).join('')}
+    ${hasNone ? ovRow('<i>No phase</i>', 'none', scopeLinks(p, 'none', expMap), 'phrow') : ''}</tbody>
+    <tfoot>${ovRow('Whole project', 'all', scopeLinks(p, 'all', expMap))}</tfoot></table>`;
+  const conds = condRowsSorted(S);
+  const condTable = conds.length ? `<table class="calc"><thead><tr><th>Condition</th><th>Exp.</th><th>Chips</th><th>Ch.</th><th>OK</th><th>Low</th><th>Fail</th><th>Fail %</th></tr></thead><tbody>
+    ${conds.map(c => `<tr><td class="wrap"><b>${esc(c.name)}</b></td><td class="num">${c.exps.size}</td><td class="num">${c.chips.size}</td><td class="num">${c.nCh}</td><td class="num">${c.ok}</td><td class="num">${c.low}</td><td class="num">${c.failed}</td><td class="num"><b>${pct(c.failed, c.nCh)}</b></td></tr>`).join('')}</tbody></table>`
+    : '<div class="muted">No chips in this selection.</div>';
+  const linkTags = l => { const ph = projPhase(p, l.phaseId); const obs = (l.objIds || []).map(x => projObj(p, x)?.o.name).filter(Boolean);
+    return `${ph ? `<span class="tag model">${esc(ph.name)}</span>` : '<span class="tag soon">No phase</span>'}${obs.map(o => ` <span class="tag ok">${esc(o)}</span>`).join('')}`; };
+  const byExp = groupBy(S.pairs.map(x => ({ ...x, eid: x.e.id })), 'eid');
+  const seenE = new Set();
+  const pairsExp = links.filter(l => !seenE.has(l.expId) && seenE.add(l.expId)).sort((a, b) => expMap[b.expId].number - expMap[a.expId].number).map(l => {
+    const e = expMap[l.expId], rows = byExp[e.id] || [];
+    return `<div class="pairexp"><div class="pairhead"><a href="#/exp/${e.id}"><b>${expNum(e)}</b> ${esc(e.title || 'Untitled')}</a> <span class="muted">${esc(e.model || '')}${e.seedingDate ? ' · ' + fmtDate(e.seedingDate) : ''}</span></div>
+      ${rows.length ? `<table class="calc pairtab"><tbody>${rows.map(r => {
+        const mixed = new Set(r.ch.map(x => x.cond)).size > 1;
+        return `<tr><td class="chipl">${esc(r.c.letter)}</td><td class="wrap">${mixed ? r.ch.map(x => `${esc(r.c.letter)}${x.n}: ${esc(x.cond)}`).join('<br>') : esc(r.ch[0]?.cond || '')}</td><td class="num">${r.ch.map(x => chBadge(r.c.letter, x)).join('')}</td></tr>`; }).join('')}</tbody></table>`
+        : '<div class="muted" style="font-size:13px">No chips.</div>'}</div>`;
+  }).join('');
+  const pairsCond = conds.map(c => {
+    const g = groupBy(c.where.map(w => ({ ...w, eid: w.e.id })), 'eid');
+    return `<div class="pairexp"><div class="pairhead"><b>${esc(c.name)}</b> <span class="muted">${c.nCh} chambers · ${c.failed} failed (${pct(c.failed, c.nCh)})</span></div>
+      ${Object.values(g).sort((a, b) => b[0].e.number - a[0].e.number).map(ws => `<div class="pairline"><a href="#/exp/${ws[0].e.id}"><b>${expNum(ws[0].e)}</b></a> <span class="muted">${esc(clip(ws[0].e.title || '', 40))}</span><span class="badges">${ws.map(w => chBadge(w.c.letter, w)).join('')}</span></div>`).join('')}</div>`;
+  }).join('');
+  const expRows = [...links].sort((a, b) => expMap[b.expId].number - expMap[a.expId].number).map(l => {
+    const e = expMap[l.expId], s = projStats([l], expMap, chipsByExp);
+    return `<div class="used"><span><a href="#/exp/${e.id}"><b>${expNum(e)}</b> ${esc(e.title || 'Untitled')}</a><br>${linkTags(l)}<br><span class="muted" style="font-size:12px">${s.nChips} chips · ${s.nCh} ch.${s.low ? ` · <span class="dot low"></span>${s.low}` : ''}${s.failed ? ` · <span class="dot failed"></span>${s.failed}` : ''}${e.status ? ' · ' + esc(e.status) : ''}</span></span>
+      <button class="icon sm" data-assign="${p.exps.indexOf(l)}" title="Phase / objectives">${I.edit}</button></div>`;
+  }).join('');
+  const scopeOpts = `<option value="all">Whole project</option>${p.phases.map(ph => `<option value="ph:${ph.id}">${esc(ph.name)}</option>${ph.objectives.map(o => `<option value="ob:${o.id}">  › ${esc(o.name)}</option>`).join('')}`).join('')}${hasNone ? '<option value="none">No phase</option>' : ''}`;
+  const scObj = scope.startsWith('ob:') ? projObj(p, scope.slice(3)) : null, scPh = scope.startsWith('ph:') ? projPhase(p, scope.slice(3)) : null;
+  main.innerHTML = `
+  ${p.description ? `<section class="card"><div style="white-space:pre-wrap">${esc(p.description)}</div></section>` : ''}
+  ${missing ? `<div class="warn">${missing} experiment${missing === 1 ? ' is' : 's are'} no longer on this device (deleted or not yet synced).</div>` : ''}
+  ${p.phases.length ? `<div class="sec-head"><h2>Overview by phase & objective</h2></div><div class="card scroll">${overview}<p class="muted calcnote" style="margin-bottom:0">Tap a row to see its details below.</p></div>` : ''}
+  <div class="sec-head"><h2>Details</h2></div>
+  <section class="card" id="scopeCard">
+    <label style="margin-top:0">Show<select id="projScope">${scopeOpts}</select></label>
+    ${scObj?.o.notes || scPh?.notes ? `<p class="muted" style="font-size:13px;margin:0 0 8px;white-space:pre-wrap">${esc(scObj?.o.notes || scPh?.notes)}</p>` : ''}
+    ${statTiles(S)}
+  </section>
+  <div class="sec-head"><h2>By condition</h2></div>
+  <div class="card scroll">${condTable}</div>
+  <div class="sec-head"><h2>Chip – condition pairings</h2></div>
+  <div class="seg" id="pairSeg"><button data-k="exp" class="${projPairMode.v === 'exp' ? 'on' : ''}">By experiment</button><button data-k="cond" class="${projPairMode.v === 'cond' ? 'on' : ''}">By condition</button></div>
+  <div class="card">${S.pairs.length ? (projPairMode.v === 'exp' ? pairsExp : pairsCond) : '<div class="muted">No chips in this selection.</div>'}</div>
+  <div class="sec-head"><h2>Experiments (${S.nExp})</h2><button class="btn primary" id="pAddExp">${I.plus} Add</button></div>
+  <div class="card">${expRows || '<div class="muted">No experiments here yet. Tap <b>Add</b> to include experiments and assign them to a phase and objectives.</div>'}</div>
+  <div class="sec-head"><h2>Phases & objectives</h2><button class="btn" id="pAddPhase">${I.plus} Phase</button></div>
+  <div class="card">${p.phases.length ? p.phases.map(ph => `<div class="phblock">
+      <div class="phname"><button class="linkbtn" data-ph="${ph.id}"><b>${esc(ph.name)}</b></button><button class="btn sm" data-addobj="${ph.id}">${I.plus} Objective</button></div>
+      ${ph.objectives.map(o => `<button class="linkbtn obj" data-obj="${o.id}" data-objph="${ph.id}">› ${esc(o.name)}</button>`).join('') || '<div class="muted" style="font-size:13px;padding-left:12px">No objectives yet.</div>'}</div>`).join('')
+    : '<div class="muted">No phases yet. Add phases (e.g. set-up, validation, drug testing) and give each phase its objectives.</div>'}</div>`;
+  $('#projScope').value = scope;
+  $('#projScope').onchange = ev => { projScopeMem[id] = ev.target.value; rerender(); };
+  $$('.ovtab [data-scope]').forEach(tr => tr.onclick = () => { projScopeMem[id] = tr.dataset.scope; route().then(() => $('#scopeCard').scrollIntoView({ behavior: 'smooth', block: 'start' })); });
+  $$('#pairSeg button').forEach(b => b.onclick = () => { projPairMode.v = b.dataset.k; rerender(); });
+  $('#pEdit').onclick = async () => { if (await projDialog(p)) rerender(); };
+  $('#pExport').onclick = () => projExport(p, scope);
+  $('#pAddExp').onclick = async () => {
+    const preset = scObj ? { phaseId: scObj.ph.id, objIds: [scObj.o.id] } : scPh ? { phaseId: scPh.id } : null;
+    if (await addExpsDialog(p, expMap, preset)) rerender();
+  };
+  $$('[data-assign]').forEach(b => b.onclick = async () => { const l = p.exps[+b.dataset.assign]; if (await assignDialog(p, l, expMap[l.expId])) rerender(); });
+  $('#pAddPhase').onclick = async () => { if (await phaseDialog(p, null)) rerender(); };
+  $$('[data-ph]').forEach(b => b.onclick = async () => { if (await phaseDialog(p, projPhase(p, b.dataset.ph))) rerender(); });
+  $$('[data-addobj]').forEach(b => b.onclick = async () => { if (await objectiveDialog(p, projPhase(p, b.dataset.addobj), null)) rerender(); });
+  $$('[data-obj]').forEach(b => b.onclick = async () => { const r = projObj(p, b.dataset.obj); if (await objectiveDialog(p, r.ph, r.o)) rerender(); });
+}
+
+/* ---- project export: pairings table (.csv) or report (.pptx) ---- */
+async function projExport(p, scope) {
+  const r = await dialog({
+    title: 'Export project',
+    body: `<p><b>Report (.pptx)</b> – overview, statistics per phase and objective, conditions, chip–condition pairings and experiment list of the whole project.</p>
+      <p><b>Table (.csv)</b> – one row per chamber (experiment, phase, objectives, chip, condition, status) for <b>${esc(scopeName(p, scope))}</b>; opens in Excel.</p>`,
+    actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Table (.csv)', value: 'csv' }, { label: 'Report (.pptx)', value: 'report', cls: 'primary' }],
+  });
+  const d = await projData();
+  const base = `${slug(p.name) || 'Project'}`;
+  if (r.action === 'csv') {
+    const S = projStats(scopeLinks(p, scope, d.expMap), d.expMap, d.chipsByExp);
+    const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Project', 'Phase', 'Objectives', 'Exp', 'Experiment', 'Model', 'Seeding date', 'Chip', 'Chamber', 'Condition', 'Status', 'Fail reason', 'Fail day']];
+    S.pairs.forEach(x => x.ch.forEach(ch => {
+      const cham = x.c.chambers[ch.n - 1];
+      rows.push([p.name, projPhase(p, x.l.phaseId)?.name || '', (x.l.objIds || []).map(id => projObj(p, id)?.o.name).filter(Boolean).join('; '), expNum(x.e), x.e.title || '', x.e.model || '', x.e.seedingDate || '',
+        x.c.letter, x.c.letter + ch.n, ch.cond, CH_STATUS[ch.st], ch.st === 'failed' ? ch.reason : '', ch.st === 'failed' ? (cham.failDay ?? '') : '']);
+    }));
+    const csv = '﻿' + rows.map(rw => rw.map(q).join(';')).join('\r\n');
+    return deliverFile(new Blob([csv], { type: 'text/csv' }), `${base}_${slug(scopeName(p, scope))}.csv`, 'text/csv', 'Open it with Excel or Google Sheets.');
+  }
+  if (r.action !== 'report') return;
+  toast('Building presentation…', 60000);
+  try {
+    const PptxGenJS = await loadPptx(); await prepLogo();
+    const pres = deckProject(PptxGenJS, p, d);
+    const blob = await pres.write({ outputType: 'blob' });
+    $('#toast').classList.remove('show');
+    await deliverFile(blob, `Report ${p.name}`.replace(/[\\/:*?"<>|]+/g, '_') + '.pptx', PPTX_MIME, 'Open it with PowerPoint (or Google Slides / Keynote). On Android it is saved in Downloads.');
+  } catch (e) { console.error(e); toast('Could not build the presentation: ' + e.message, 6000); }
+}
+function deckProject(PptxGenJS, p, d) {
+  const { expMap, chipsByExp } = d;
+  const name = `Report ${p.name}`;
+  const pres = newDeck(PptxGenJS, name);
+  const allS = projStats(scopeLinks(p, 'all', expMap), expMap, chipsByExp);
+  let sec = addSec(pres, 'Overview');
+  sTitle(pres, sec, name, [`${allS.nExp} experiments · ${p.phases.length} phases`, fmtDate(todayISO())].join('\n'));
+  const statSlide = (sec, title, S, notes) => {
+    const s = sContent(pres, sec, title);
+    [[S.nExp, 'Experiments'], [S.nChips, 'Chips'], [S.nCh, 'Chambers'], [S.nCh ? pct(S.failed, S.nCh) : '–', 'Failed chambers', S.failed ? PT.failed : PT.primary]]
+      .forEach(([v, l, c], k) => pStat(s, 0.5 + k * 2.3, 1.0, 2.1, v, l, c));
+    pKV(s, [
+      ['Chamber status', S.nCh ? `OK ${S.ok} (${pct(S.ok, S.nCh)})  ·  Low ${S.low} (${pct(S.low, S.nCh)})  ·  Failed ${S.failed} (${pct(S.failed, S.nCh)})` : '–'],
+      ['Failure reasons', Object.entries(S.reasons).sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} ${n}`).join('  ·  ')],
+      ['Cells harvested', S.nCells ? `${fmtSci(S.cells, true)} (total of ${S.nCells} experiments)` : ''],
+      ['Medium changes · stainings', `${S.mcs} · ${S.stains}`],
+      ['Models', [...S.models].join(', ')],
+      ['Seeding dates', S.seeds.length ? fmtDate(S.seeds[0]) + (S.seeds.length > 1 ? ' – ' + fmtDate(S.seeds[S.seeds.length - 1]) : '') : ''],
+      ['Notes', notes || ''],
+    ], { y: 2.3, kw: 2.6, fontSize: 11, rowH: 0.3 });
+  };
+  statSlide(sec, 'Project overview', allS, p.description);
+  const ovHead = [{ t: 'Phase / objective', w: 4.0 }, { t: 'Exp.', w: 0.7, a: 'right' }, { t: 'Chambers', w: 1.0, a: 'right' }, { t: 'OK', w: 0.7, a: 'right' }, { t: 'Low', w: 0.7, a: 'right' }, { t: 'Failed', w: 0.8, a: 'right' }, { t: 'Failed %', w: 1.1, a: 'right' }];
+  const ovRow = (label, lk, bold) => { const s = projStats(lk, expMap, chipsByExp); return [{ text: label, bold }, String(s.nExp), String(s.nCh), String(s.ok), String(s.low), String(s.failed), { text: s.nCh ? pct(s.failed, s.nCh) : '–', bold: true, color: s.failed ? PT.failed : PT.text }]; };
+  const ovRows = p.phases.flatMap(ph => [ovRow(ph.name, scopeLinks(p, 'ph:' + ph.id, expMap), true), ...ph.objectives.map(o => ovRow('   › ' + o.name, scopeLinks(p, 'ob:' + o.id, expMap)))]);
+  if (p.exps.some(l => expMap[l.expId] && !projPhase(p, l.phaseId))) ovRows.push(ovRow('No phase', scopeLinks(p, 'none', expMap), true));
+  if (ovRows.length) pTablePages(pres, sec, 'By phase & objective', ovHead, ovRows, { per: 12, fontSize: 11, rowH: 0.3, foot: ovRow('Whole project', scopeLinks(p, 'all', expMap)).map(c => typeof c === 'object' ? c.text : c) });
+  const condHead = [{ t: 'Condition', w: 3.3 }, { t: 'Exp.', w: 0.7, a: 'right' }, { t: 'Chips', w: 0.8, a: 'right' }, { t: 'Chambers', w: 1.0, a: 'right' }, { t: 'OK', w: 0.7, a: 'right' }, { t: 'Low', w: 0.7, a: 'right' }, { t: 'Failed', w: 0.8, a: 'right' }, { t: 'Failed %', w: 1.0, a: 'right' }];
+  const condRows = S => condRowsSorted(S).map(c => [{ text: clip(c.name, 40), bold: true }, String(c.exps.size), String(c.chips.size), String(c.nCh), String(c.ok), String(c.low), String(c.failed), { text: pct(c.failed, c.nCh), bold: true, color: c.failed ? PT.failed : PT.text }]);
+  pTablePages(pres, sec, 'Conditions – whole project', condHead, condRows(allS), { per: 12, fontSize: 11, rowH: 0.3, empty: 'No chips.' });
+  // one section per phase, with its objectives
+  for (const ph of p.phases) {
+    sec = addSec(pres, clip(ph.name, 40));
+    const S = projStats(scopeLinks(p, 'ph:' + ph.id, expMap), expMap, chipsByExp);
+    statSlide(sec, ph.name, S, ph.notes);
+    if (S.pairs.length) pTablePages(pres, sec, `${ph.name} – conditions`, condHead, condRows(S), { per: 12, fontSize: 11, rowH: 0.3 });
+    for (const o of ph.objectives) {
+      const So = projStats(scopeLinks(p, 'ob:' + o.id, expMap), expMap, chipsByExp);
+      if (!So.nExp) continue;
+      statSlide(sec, `${ph.name} › ${o.name}`, So, o.notes);
+      pTablePages(pres, sec, `${o.name} – conditions`, condHead, condRows(So), { per: 12, fontSize: 11, rowH: 0.3 });
+    }
+  }
+  // pairings & experiments
+  sec = addSec(pres, 'Chip – condition pairings');
+  const stTxt = ch => ch.st === 'ok' ? 'OK' : ch.st === 'low' ? 'Low' : 'Failed' + (ch.reason ? ` (${ch.reason})` : '');
+  const pairRows = allS.pairs.slice().sort((a, b) => b.e.number - a.e.number || a.c.letter.localeCompare(b.c.letter)).map(x => {
+    const mixed = new Set(x.ch.map(c => c.cond)).size > 1;
+    const worst = x.ch.some(c => c.st === 'failed') ? 'failed' : x.ch.some(c => c.st === 'low') ? 'low' : 'ok';
+    return [{ text: expNum(x.e), bold: true }, clip(x.e.title || '', 28), clip(projPhase(p, x.l.phaseId)?.name || '–', 26), { text: x.c.letter, bold: true },
+      clip(mixed ? x.ch.map(c => `${x.c.letter}${c.n}: ${c.cond}`).join(' / ') : x.ch[0]?.cond || '', 40),
+      { text: x.ch.map(c => `${x.c.letter}${c.n} ${stTxt(c)}`).join('  '), fill: worst === 'ok' ? undefined : ST_FILL[worst][0] }];
+  });
+  pTablePages(pres, sec, 'Chip – condition pairings', [{ t: 'Exp.', w: 0.55 }, { t: 'Experiment', w: 1.75 }, { t: 'Phase', w: 1.8 }, { t: 'Chip', w: 0.45 }, { t: 'Condition', w: 2.0 }, { t: 'Chambers', w: 2.45 }], pairRows, { per: 10, fontSize: 9, rowH: 0.33, empty: 'No chips.' });
+  sec = addSec(pres, 'Experiments');
+  const seen = new Set();
+  const expRows = p.exps.filter(l => expMap[l.expId] && !seen.has(l.expId) && seen.add(l.expId)).sort((a, b) => expMap[b.expId].number - expMap[a.expId].number).map(l => {
+    const e = expMap[l.expId], s = projStats([l], expMap, chipsByExp);
+    return [{ text: expNum(e), bold: true }, clip(e.title || '', 30), clip(e.model || '', 16), e.seedingDate ? fmtDate(e.seedingDate) : '', clip(projPhase(p, l.phaseId)?.name || '–', 26),
+      clip((l.objIds || []).map(id => projObj(p, id)?.o.name).filter(Boolean).join(', ') || '–', 26), `${s.nChips} / ${s.nCh}`, { text: String(s.failed), color: s.failed ? PT.failed : PT.text, bold: !!s.failed }];
+  });
+  pTablePages(pres, sec, 'Experiments', [{ t: 'Exp.', w: 0.5 }, { t: 'Title', w: 1.7 }, { t: 'Model', w: 1.0 }, { t: 'Seeding', w: 1.0 }, { t: 'Phase', w: 1.7 }, { t: 'Objectives', w: 1.8 }, { t: 'Chips/ch.', w: 0.7, a: 'right' }, { t: 'Failed', w: 0.6, a: 'right' }], expRows, { per: 10, fontSize: 9, rowH: 0.33, empty: 'No experiments.' });
+  return pres;
+}
+
+/* =========================================================
    SETTINGS
    ========================================================= */
 let installEvt = null;
@@ -3017,6 +3567,7 @@ async function viewSettings() {
   let persisted = false; try { persisted = await navigator.storage?.persisted(); } catch { }
   const standalone = matchMedia('(display-mode: standalone)').matches;
   const scfg = await syncCfg();
+  const libN = (await all('lib')).length;
   main.innerHTML = `
   <div class="sec-head"><h2>Sync between devices</h2></div>
   <section class="card" id="syncCard">
@@ -3026,6 +3577,11 @@ async function viewSettings() {
     <label>Google OAuth Client ID<input id="syncClient" value="${esc(scfg.clientId)}" placeholder="1234-abc.apps.googleusercontent.com" ${scfg.enabled ? 'readonly' : ''}></label>
     ${scfg.enabled ? `<div class="cap-row"><button class="btn primary" id="syncNow">${I.cloud} Sync now</button><button class="btn" id="syncOff">Disconnect</button></div>`
       : `<button class="btn primary big" id="syncOn">${I.cloud} Connect Google Drive</button>`}
+  </section>
+  <div class="sec-head"><h2>Library</h2></div>
+  <section class="card">
+    <p class="muted" style="margin-top:0;font-size:13px">Antibody panels used in stainings and drugs used in medium changes are saved automatically, to repeat them in later experiments.</p>
+    <a class="btn" href="#/library">${I.book} Saved panels & drugs (${libN})</a>
   </section>
   <div class="sec-head"><h2>Backup & manual transfer</h2></div>
   <section class="card">
@@ -3123,10 +3679,11 @@ async function checkForUpdate() {
   tabs[0].innerHTML = I.flask + '<span>Experiments</span>';
   tabs[1].innerHTML = I.box + '<span>Storage</span>';
   tabs[2].innerHTML = I.cells + '<span>Expansion</span>';
-  tabs[3].innerHTML = I.gear + '<span>Settings</span>';
+  tabs[3].innerHTML = I.folder + '<span>Projects</span>';
+  tabs[4].innerHTML = I.gear + '<span>Settings</span>';
   setupUpdates();
   $('#syncBtn').innerHTML = I.cloud;
-  initSync().catch(e => console.warn('sync', e));
+  seedLibrary().catch(e => console.warn('library', e)).then(() => initSync().catch(e => console.warn('sync', e)));
   navigator.storage?.persist?.().catch(() => { });
   route();
 })();

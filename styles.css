@@ -314,3 +314,36 @@ table.calc .wrap{white-space:normal;min-width:90px}
 .adj-apply,.adj-all{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
 .adj-all{border-top:1px solid #333;padding-top:8px;color:#bbb;font-size:13px}
 .adjuster .btn:not(.primary){background:rgba(255,255,255,.12);color:#fff;border-color:transparent}
+/* v1.12 – library & projects */
+.btn.sm{padding:5px 10px;font-size:13px;min-height:0}
+.sec-head .btns{display:flex;gap:6px}
+.liblist{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:2px 10px}
+.liblist label.check{align-items:flex-start}
+.liblist label.check input{margin-top:2px}
+.projline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 10px}
+.ptag{display:inline-flex;align-items:center;gap:6px;background:var(--accent-soft);color:var(--accent);border-radius:20px;padding:5px 12px;font-size:13px;text-decoration:none}
+.ptag svg{width:15px;height:15px;flex:none}
+.stbar{display:flex;height:10px;border-radius:6px;overflow:hidden;background:var(--line);margin:2px 0 6px}
+.stbar .st-ok{background:var(--ok)}.stbar .st-low{background:var(--low)}.stbar .st-failed{background:var(--failed)}
+.stleg{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--muted);margin-bottom:6px}
+.ovtab tbody tr,.ovtab tfoot tr{cursor:pointer}
+.ovtab tbody tr:hover{background:var(--accent-soft)}
+.ovtab .phrow td{background:var(--bg)}
+.ovtab .ind{padding-left:14px;display:inline-block}
+.chb{display:inline-block;min-width:28px;text-align:center;font-size:11px;font-weight:700;padding:2px 5px;border-radius:6px;margin-left:3px;background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.chb.st-low{background:color-mix(in srgb,var(--low) 25%,transparent);color:var(--warn-text)}
+.chb.st-failed{background:var(--failed);color:#fff}
+.pairexp{padding:8px 0;border-bottom:1px solid var(--line)}
+.pairexp:last-child{border:0}
+.pairhead{font-size:14px;margin-bottom:4px}
+.pairhead a,.pairline a{text-decoration:none;color:inherit}
+.pairtab td{padding:5px 6px;font-size:13px}
+.pairtab .chipl{width:26px;font-weight:800;color:var(--accent)}
+.pairline{display:flex;align-items:center;gap:6px;font-size:13px;padding:3px 0;flex-wrap:wrap}
+.pairline .badges{margin-left:auto}
+.phblock{padding:6px 0;border-bottom:1px solid var(--line)}
+.phblock:last-child{border:0}
+.phname{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.linkbtn{background:none;border:0;padding:4px 0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.linkbtn.obj{display:block;padding:4px 0 4px 14px;font-size:14px;color:var(--muted)}
+.linkbtn:hover{color:var(--accent)}

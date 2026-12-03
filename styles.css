@@ -347,3 +347,9 @@ table.calc .wrap{white-space:normal;min-width:90px}
 .linkbtn{background:none;border:0;padding:4px 0;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .linkbtn.obj{display:block;padding:4px 0 4px 14px;font-size:14px;color:var(--muted)}
 .linkbtn:hover{color:var(--accent)}
+/* v1.13 – Check status, editable pairings */
+.checkinfo{background:color-mix(in srgb,var(--low) 18%,transparent);color:var(--warn-text);border-radius:10px;padding:8px 10px;font-weight:600;margin-bottom:10px;font-size:14px}
+button.chb{border:0;font:inherit;font-size:11px;font-weight:700;cursor:pointer}
+button.chb:hover{outline:2px solid var(--accent);outline-offset:1px}
+.linkbtn.condbtn{text-align:left;font-size:13px}
+.linkbtn.condbtn svg{width:12px;height:12px;opacity:.45;vertical-align:-1px}
